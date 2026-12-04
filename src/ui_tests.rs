@@ -3813,7 +3813,7 @@ fn quota_text_stays_inside_the_inner_ring_at_zero_and_full_usage() {
         if dual {windows.insert(0,Window{label:"5 小时".into(),seconds:Some(18000),remaining,reset,amount:None});}
         h.app.quota_event(Event{id:"preview-0".into(),result:Ok(Snapshot{windows,..Default::default()})});
         h.app.show_page(6);h.hover(H::local(300.0,60.0),1.0);
-        let center=H::local(103.0,105.0);
+        let center=H::local(103.0,88.0);
         let inner=h.shapes.iter().filter_map(|shape|match &shape.shape {
             egui::Shape::Circle(circle) if circle.center.distance(center)<0.5 && circle.radius>15.0 && circle.stroke.width>0.0=>Some(circle.radius-circle.stroke.width/2.0),
             egui::Shape::Path(path) if path.points.len()>2 && path.stroke.width>0.0=>{
@@ -3896,7 +3896,7 @@ fn kiro_logo_and_point_details_fit_the_card(){
     h.app.quota_event(Event{id:"kiro".into(),result:Ok(Snapshot{kiro:kiro_snapshot(904.09,1000.0).kiro,plan:"KIRO PRO".into(),at:chrono::Utc::now().timestamp(),
         windows:vec![Window{label:"月度额度".into(),seconds:None,remaining:90.4,reset,amount:Some(Amount::new(904.09,1000.0))}],..Default::default()})});
     h.app.show_page(6);h.hover(H::local(300.0,60.0),1.0);
-    let center=H::local(103.0,105.0);
+    let center=H::local(103.0,88.0);
     let inner=h.shapes.iter().filter_map(|shape|match &shape.shape{
         egui::Shape::Circle(circle) if circle.center.distance(center)<0.5 && circle.radius>15.0 && circle.stroke.width>0.0=>Some(circle.radius-circle.stroke.width/2.0),
         egui::Shape::Path(path) if path.points.len()>2 && path.stroke.width>0.0=>{let radius=path.points[0].distance(center);((15.0..35.0).contains(&radius) && path.points.iter().all(|point|(point.distance(center)-radius).abs()<0.5)).then_some(radius-path.stroke.width/2.0)},
@@ -4216,6 +4216,12 @@ fn quota_account_buttons_and_failed_manual_refresh_keep_the_previous_quota() {
     let has_text=|h:&H,text:&str|h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==text));
     assert!(has_text(&h,"Codex · Plus") && has_text(&h,"Claude · Pro"));
     assert!(!has_text(&h,"剩余"));
+    if let Some(dir)=std::env::var_os("DAOZAI_QUOTA_LAYOUT_PREVIEW") {
+        let dir=std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut raster=feature_raster();
+        shoot_feature(&mut h,&mut raster,&dir,"quota-074",35,Some(H::local(200.0,42.0)),"2026-11-04");
+    }
     h.click_text("Claude · Pro");
     assert_eq!(h.app.quota.config.selected,"preview-1");
     h.click(H::local(376.0,PH-7.2));

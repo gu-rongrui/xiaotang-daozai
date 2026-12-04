@@ -86,7 +86,7 @@ fn plugin_quota_uses_the_existing_panel_without_changing_builtin_accounts() {
         std::thread::sleep(Duration::from_millis(2));
     }
     h.hover(H::local(230.0, 65.0), 0.8);
-    assert!(shows(&h, "内置来源"));
+    assert!(shows(&h, Provider::Sub2Api.display_name()));
     assert!(shows(&h, "模拟积分源"));
     h.click_text("模拟积分源");
     h.hover(H::local(230.0, 65.0), 0.25);

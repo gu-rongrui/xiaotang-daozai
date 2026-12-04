@@ -139,7 +139,7 @@ fn quota_account_title(account: &Account, snapshot: Option<&Snapshot>) -> String
         other => other,
     };
     let name = account.provider.display_name();
-    if plan.is_empty() { name.to_owned() } else { format!("{name} · {plan}") }
+    if plan.is_empty() || plan.eq_ignore_ascii_case(name) { name.to_owned() } else { format!("{name} · {plan}") }
 }
 fn color_picker(ui:&mut egui::Ui,provider:Provider,value:&mut Accent){
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{
@@ -637,6 +637,7 @@ impl App {
         let mut picked=None;
         if sources.len()>3{for (x,offset,label)in [(42.0,-1isize,"‹"),(369.0,1,"›")]{if c.hit(x-7.0,30.0,18.0,19.0,("quota-account-next",offset)).clicked(){picked=Some((pos as isize+offset).rem_euclid(sources.len() as isize) as usize);}c.text(x+2.0,44.0,label,13.0,W::Regular,theme::GRAY,H::Center);}}
         let mut x=68.0;
+        let label_max = if sources.len()<=2 { 130.0 } else { 90.0 };
         for (column,source) in sources.iter().skip(start).take(3).enumerate(){
             let (name,hit,tip,colors)=match *source{
                 Source::Account(index)=>{
@@ -650,7 +651,7 @@ impl App {
                     (name.to_owned(),format!("quota-plugin-{id}"),crate::tr!("{name} · 插件", "{name} · Plugin";),plugin_quota_colors())
                 },
             };
-            let width=(c.text_w(&name,10.5,W::Regular)+18.0).clamp(44.0,90.0);
+            let width=(c.text_w(&name,10.5,W::Regular)+18.0).clamp(44.0,label_max);
             let on=start+column==pos;let color=colors[0];
             let(r,b)=crate::paint::capsule(c,x,30.0,width,21.0,&hit,if on{Color32::from_rgb(color.r()/5,color.g()/5,color.b()/5)}else{Color32::BLACK},theme::BTN_HOVER);
             let text=b.fit(&name,10.5,W::Regular,width-12.0);
