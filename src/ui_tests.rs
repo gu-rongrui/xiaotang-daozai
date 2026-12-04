@@ -3878,7 +3878,7 @@ fn kiro_ring_uses_logo_for_all_point_balances_and_skins(){
         h.app.quota.config.accounts.push(crate::quota::Account{id:"kiro".into(),provider:crate::quota::Provider::Kiro,alias:"Kiro".into(),source:"kiro.json".into(),slot:None,enabled:true,pinned:true});h.app.quota.config.selected="kiro".into();
         h.app.quota_event(crate::quota::Event{id:"kiro".into(),result:Ok(snapshot)});h.app.show_page(6);h.hover(H::local(300.0,60.0),0.7);
         let find=|wanted:&str|h.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t)if t.galley.text()==wanted=>Some(t.visual_bounding_rect()),_=>None}).unwrap_or_else(||panic!("缺少文本 {wanted}"));
-        let center=H::local(103.0,105.0);
+        let center=H::local(103.0,88.0);
         let logo=h.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Mesh(mesh)=>{let rect=mesh.calc_bounds();(rect.center().distance(center)<0.8&&(30.0..36.0).contains(&rect.width())).then_some(rect)},_=>None}).expect("圆环中心应显示 Kiro 标识");
         for corner in [logo.left_top(),logo.right_top(),logo.left_bottom(),logo.right_bottom()]{assert!(corner.distance(center)<27.5,"{skin:?} 的标识应位于圆环内");}
         assert!(!find("月度额度剩余").intersects(find(&full)),"{skin:?} {remaining} 点的标签重叠");
@@ -4220,7 +4220,7 @@ fn quota_account_buttons_and_failed_manual_refresh_keep_the_previous_quota() {
         let dir=std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut raster=feature_raster();
-        shoot_feature(&mut h,&mut raster,&dir,"quota-074",35,Some(H::local(200.0,42.0)),"2026-11-04");
+        shoot_feature(&mut h,&mut raster,&dir,"quota-074",35,Some(H::local(280.0,96.0)),"2026-11-04");
     }
     h.click_text("Claude · Pro");
     assert_eq!(h.app.quota.config.selected,"preview-1");
