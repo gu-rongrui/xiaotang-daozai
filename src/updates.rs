@@ -5,6 +5,11 @@ use std::{io::{Read, Write}, path::PathBuf, sync::{mpsc::{self, Receiver}, Arc, 
 const REPOSITORY: &str = "https://github.com/gu-rongrui/xiaotang-daozai";
 const API: &str = "https://api.github.com/repos/gu-rongrui/xiaotang-daozai/releases/latest";
 const RELEASES: &str = "https://github.com/gu-rongrui/xiaotang-daozai/releases";
+const UPSTREAM_VERSION: &str = env!("CARGO_PKG_VERSION");
+const BUILD_LABEL: &str = match option_env!("DAOZAI_BUILD_LABEL") {
+    Some(label) => label,
+    None => UPSTREAM_VERSION,
+};
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const RETRY_INTERVAL: Duration = Duration::from_secs(3600);
@@ -131,6 +136,10 @@ impl State {
     }
 
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("当前个人版：{BUILD_LABEL}"));
+        if BUILD_LABEL != UPSTREAM_VERSION {
+            ui.weak(format!("官方底版：{UPSTREAM_VERSION}"));
+        }
         ui.small("个人版更新 · 自动检查每天一次，下载与重启需点击确认");
         let wait = self.manual_wait();
         if ui.add_enabled(self.rx.is_none() && wait.is_zero(), egui::Button::new("检查更新")).clicked() {
@@ -215,7 +224,7 @@ impl State {
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new("岛仔有新版本了").font(theme::font(21.0,W::Semibold)));
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(option_env!("DAOZAI_BUILD_LABEL").unwrap_or(env!("CARGO_PKG_VERSION"))).color(theme::DIM));
+                                    ui.label(egui::RichText::new(BUILD_LABEL).color(theme::DIM));
                                     ui.label(egui::RichText::new("→").color(theme::DIM));
                                     egui::Frame::new().fill(theme::alpha_blue(0.12)).corner_radius(6.0)
                                         .inner_margin(egui::Margin::symmetric(8,3)).show(ui, |ui| {
@@ -379,7 +388,7 @@ fn check() -> Result<Option<Release>, String> {
         .set("Accept", "application/vnd.github+json").call().map_err(check_error)?;
     let value: serde_json::Value = serde_json::from_reader(response.into_reader())
         .map_err(|_| "更新信息格式异常，请稍后重试".to_owned())?;
-    release_info(&value, option_env!("DAOZAI_BUILD_LABEL").unwrap_or(env!("CARGO_PKG_VERSION")))
+    release_info(&value, BUILD_LABEL)
 }
 
 fn release_info(value: &serde_json::Value, current: &str) -> Result<Option<Release>, String> {

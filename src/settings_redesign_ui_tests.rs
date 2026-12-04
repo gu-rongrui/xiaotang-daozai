@@ -111,6 +111,20 @@ fn personal_settings_frames(h:&mut H,tab:usize,size:egui::Vec2)->Vec<(egui::Full
 }
 
 #[test]
+fn about_displays_the_running_personal_build(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let frames=personal_settings_frames(&mut h,9,egui::vec2(750.0,900.0));
+    let labels:Vec<_>=frames.last().unwrap().1.shapes.iter().filter_map(|s|match &s.shape{
+        egui::Shape::Text(t)=>Some(t.galley.text()),_=>None,
+    }).collect();
+    let base=env!("CARGO_PKG_VERSION");
+    let build=option_env!("DAOZAI_BUILD_LABEL").unwrap_or(base);
+    assert!(labels.contains(&format!("当前个人版：{build}").as_str()));
+    assert_eq!(labels.contains(&format!("官方底版：{base}").as_str()),build!=base);
+}
+
+#[test]
 fn personal_task_and_calendar_entries_share_one_connection_and_shelf_is_independent(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for tab in [4,8,5]{
