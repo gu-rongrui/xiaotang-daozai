@@ -32,6 +32,52 @@ fn showing(h:&mut H,media:&NowPlaying,lrc:&str){
     h.frame(vec![]);
 }
 
+#[cfg(feature="sdk-js")]
+#[test]
+fn music_page_applies_only_the_selected_lyrics_palette() {
+    use crate::sdk_spike::local::appearance_assets::Kind;
+    use eframe::egui::Color32;
+    use std::fs;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let dir = crate::model::config_dir().join("test-lyrics-palette");
+    let manifest = dir.join("plugin.json");
+    let id = "test.music-palette";
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cover.png"), include_bytes!("../spike/examples/celadon-skin/cover.png")).unwrap();
+    fs::write(dir.join("lyrics.json"), r##"{"active":"#FFC069","inactive":"#9EA8B5"}"##).unwrap();
+    fs::write(&manifest, serde_json::json!({
+        "id": id, "name": "示例歌词配色", "author": "验收", "version": "1.0.0", "api": 1,
+        "runtime": "assets", "owner": "appearance", "entry": "lyrics.json", "cover": "cover.png",
+        "capabilities": ["appearance.lyrics"], "dataVersion": 1, "permissions": {}, "settings": [],
+    }).to_string()).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    showing(
+        &mut h, &song("QQMusic.exe", "试听", "验收", 180.0),
+        "[00:05]当前歌词\n[00:09]下一句歌词",
+    );
+    h.hover(H::local(250.0, 65.0), 0.65);
+    let color = |h: &H, line: &str| -> Color32 {
+        h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == line => {
+                Some(text.override_text_color.unwrap_or(text.fallback_color))
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("未绘制歌词 {line}"))
+    };
+    assert_eq!(color(&h, "当前歌词"), crate::theme::WHITE);
+    h.app.plugins.select_appearance(Kind::Lyrics, Some(id)).unwrap();
+    h.frame(vec![]);
+    assert_eq!(color(&h, "当前歌词"), Color32::from_rgb(255, 192, 105));
+    assert_eq!(color(&h, "下一句歌词"), Color32::from_rgb(158, 168, 181).gamma_multiply(0.65));
+    h.app.plugins.select_appearance(Kind::Lyrics, None).unwrap();
+    h.frame(vec![]);
+    assert_eq!(color(&h, "当前歌词"), crate::theme::WHITE);
+}
+
 #[test]
 fn switching_songs_clears_old_lyrics_immediately_even_while_a_request_is_running(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
@@ -111,4 +157,193 @@ fn native_lyrics_polling_starts_on_switch_without_waiting_for_the_old_request(){
         assert!(!h.app.ly.loading && h.app.ly.pending.is_none(),"{source}：本机歌词到达后取消排队的在线查询");
         finish(&mut h,release);
     }
+}
+
+#[test]
+#[cfg(windows)]
+fn player_version_without_progress_shows_the_title_instead_of_frozen_lyrics(){
+    use crate::smtc::music_compat::{self as compat,Item,Support};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
+    let media=song("kugou","红玫瑰","陈奕迅",240.0);
+    compat::set("KuGou.exe",Item::Progress,Support::Ok);
+    showing(&mut h,&media,"[00:01]第一句\n[00:05]第二句");
+    assert_eq!(h.app.island_lyric().map(|(_,line)|line),Some("第二句"));
+    // 酷狗版本读不到进度：歌词无法同步，岛上改显示歌名（暖色），不显示停住的歌词。
+    compat::set("KuGou.exe",Item::Progress,Support::Unavailable("版本不在适配表里".into()));
+    h.frame(vec![]);
+    assert!(h.app.music_lyrics_limited());
+    assert_eq!(h.app.island_lyric(),None);
+    // 拖动跳转不可用不影响歌词。
+    compat::set("KuGou.exe",Item::Progress,Support::Learned);
+    compat::set("KuGou.exe",Item::Seek,Support::Unavailable("接口不可用".into()));
+    h.frame(vec![]);
+    assert!(!h.app.music_lyrics_limited());
+    assert_eq!(h.app.island_lyric().map(|(_,line)|line),Some("第二句"));
+    compat::clear("KuGou.exe",Item::Progress);compat::clear("KuGou.exe",Item::Seek);
+    // 其他播放器不受酷狗的结论影响。
+    compat::set("KuGou.exe",Item::Progress,Support::Unavailable("x".into()));
+    showing(&mut h,&song("QQMusic.exe","旧歌","歌手",200.0),"[00:01]旧歌词\n[00:05]第二句");
+    assert!(!h.app.music_lyrics_limited());
+    compat::clear("KuGou.exe",Item::Progress);
+}
+
+#[test]
+#[cfg(windows)]
+fn song_with_system_position_keeps_lyrics_after_player_fallback_fails(){
+    use crate::smtc::music_compat::{self as compat,Item,Support};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();lyrics_on(&mut h);
+    let (release,_)=busy(&mut h);
+    compat::set("cloudmusic.exe",Item::Progress,Support::Unavailable("备用进度读取失败".into()));
+    showing(&mut h,&song("cloudmusic.exe","缺少进度的歌","歌手",0.0),"[00:01]旧歌词");
+    let without_position=h.app.island_lyric().is_none();
+    let mut next=song("cloudmusic.exe","带系统进度的歌","歌手",220.0);
+    next.sampled_at=Some(std::time::Instant::now());
+    showing(&mut h,&next,"[00:01]新歌词");
+    let with_position=h.app.island_lyric().map(|(_,line)|line.to_owned());
+    compat::clear("cloudmusic.exe",Item::Progress);
+    finish(&mut h,release);
+    assert!(without_position,"读不到当前歌曲进度时应显示歌名");
+    assert_eq!(with_position.as_deref(),Some("新歌词"));
+}
+
+#[test]
+#[cfg(windows)]
+#[ignore="按需导出：设置音乐页、收起时读不到进度的歌名，以及播放器版本较旧时的更新提醒"]
+fn music_compat_gallery(){
+    use crate::smtc::music_compat::{self as compat,Item,Support};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_MUSIC_COMPAT_PREVIEW").expect("设置导出目录"));
+    std::fs::create_dir_all(&dest).unwrap();
+    compat::set_version("QQMusic.exe","21.10.0.0");
+    compat::set_version("bodian_pc.exe","1.2.0");compat::set("bodian_pc.exe",Item::Reader,Support::Unavailable("播放组件版本不在适配表里（已适配波点 1.1.7）".into()));
+    compat::set_version("cloudmusic.exe","3.1.43.9019");compat::set("cloudmusic.exe",Item::Progress,Support::Learned);
+    compat::set_version("KuGou.exe","20.1.61.28014");
+    compat::set("KuGou.exe",Item::Progress,Support::Ok);compat::set("KuGou.exe",Item::Duration,Support::Ok);compat::set("KuGou.exe",Item::Seek,Support::Ok);
+    // 设置页：深色、浅色。
+    for (name,theme) in [("settings-music-dark",crate::settings_theme::SettingsTheme::Dark),("settings-music-light",crate::settings_theme::SettingsTheme::Light)] {
+        let mut h=H::new();h.app.settings.island_lyrics=true;h.app.settings.settings_theme=theme;h.app.settings_tab=1;h.app.open_settings();h.ctx.set_embed_viewports(false);
+        let size=egui::vec2(740.0,1180.0);let scale=1.5;
+        let mut raster=crate::preview_raster::Raster::new((size.x*scale)as usize,(size.y*scale)as usize);
+        for frame in 0..4 {
+            let children=std::sync::Arc::new(Mutex::new(Vec::new()));let capture=children.clone();h.t+=0.02;let time=h.t;
+            egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
+                let id=viewport.ids.this;
+                let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),time:Some(time),
+                    viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(scale),..Default::default()})).collect(),..Default::default()};
+                let out=ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx));capture.lock().unwrap().push((id,out));
+            });
+            let root=h.ctx.run(egui::RawInput{time:Some(time),..Default::default()},|ctx|h.app.settings_ui(ctx,false));
+            raster.update_textures(&root.textures_delta);
+            let children=std::mem::take(&mut *children.lock().unwrap());
+            for (_,out) in &children{raster.update_textures(&out.textures_delta);}
+            let out=&children.iter().find(|(id,_)|*id==egui::ViewportId::from_hash_of("daozai-settings")).unwrap().1;
+            if frame==3 {
+                raster.buf.fill([0.10,0.10,0.11,1.0]);raster.draw(&h.ctx.tessellate(out.shapes.clone(),out.pixels_per_point),out.pixels_per_point);
+                let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
+                image::save_buffer(dest.join(format!("{name}.png")),&rgba,(size.x*scale)as u32,(size.y*scale)as u32,image::ColorType::Rgba8).unwrap();
+            }
+            for (_,out) in &children{raster.free_textures(&out.textures_delta);}
+        }
+    }
+    // 岛上：正常同步歌词 与 读不到进度时的暖色歌名。
+    for (name,limited) in [("island-lyrics-normal",false),("island-lyrics-limited",true),("island-update-notice",true),("island-update-notice-plain",true)] {
+        let mut h=H::new();lyrics_on(&mut h);h.app.settings.pet=false;
+        compat::set("KuGou.exe",Item::Progress,if limited{Support::Unavailable("版本不在适配表里".into())}else{Support::Ok});
+        if name.starts_with("island-update-notice") {compat::set_version("KuGou.exe",if name.ends_with("plain"){"19.8.3.25813"}else{"19.8.3.25812"});compat::outdated("KuGou.exe");}
+        if name.ends_with("plain") {h.app.settings.island_lyrics=false;}
+        let media=song("kugou","七月七日晴","许慧欣",240.0);
+        showing(&mut h,&media,"[00:01]第一句\n[00:05]不能哭泣 不能放弃");
+        let ppp=2.0;let (w,hgt)=(crate::app::CANVAS_W,WIN_H);
+        let mut raster=feature_raster();
+        let frames=if name.starts_with("island-update-notice"){40}else{60};
+        for f in 0..frames {
+            h.t+=1.0/60.0;
+            let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-11-21".into(),date:"11月21日 周六".into(),media:h.media.clone(),bt_ready:true,..Default::default()};
+            let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(w,hgt))),time:Some(h.t),focused:true,
+                viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(ppp),..Default::default()})).collect(),..Default::default()};
+            let app=&mut h.app;
+            let output=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx,|ui|{app.frame(ui,Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H)),&env);});});
+            raster.update_textures(&output.textures_delta);
+            if f+1==frames {
+                raster.buf.fill([0.20,0.24,0.32,1.0]);raster.draw(&h.ctx.tessellate(output.shapes,output.pixels_per_point),output.pixels_per_point);
+                let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
+                let image=image::RgbaImage::from_raw((w*ppp) as u32,(hgt*ppp) as u32,rgba).unwrap();
+                image::imageops::crop_imm(&image,(WIN_W*ppp/2.0-360.0).max(0.0) as u32,0,720,if name.starts_with("island-update-notice"){170}else{100}).to_image().save(dest.join(format!("{name}.png"))).unwrap();
+            }
+            raster.free_textures(&output.textures_delta);
+        }
+    }
+    for exe in ["KuGou.exe","cloudmusic.exe","bodian_pc.exe"] {for item in [Item::Progress,Item::Duration,Item::Seek,Item::Reader]{compat::clear(exe,item);}}
+}
+
+#[test]
+fn artist_filled_in_later_requeries_lyrics_with_the_full_credit(){
+    // 波点：换歌后本机歌曲库约 30 秒才写入，先只有歌名，随后补上歌手和歌曲 ID。
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);
+    let (release,_)=busy(&mut h);
+    let bare=song("bodian_pc.exe","微风细雨","",229.3);
+    h.media=bare.clone();h.frame(vec![]);
+    let first=h.app.ly.pending.is_some().then(||h.app.ly.song.as_ref().map(|song|(song.title.clone(),song.artist.clone()))).flatten();
+    println!("只有歌名时排队的查询：{first:?}，key={}",h.app.ly.key);
+    let mut full=bare.clone();full.artist="邓丽君".into();full.song_id=Some(27148558);
+    h.media=full;h.frame(vec![]);
+    let second=h.app.ly.pending.is_some().then(||h.app.ly.song.as_ref().map(|song|(song.title.clone(),song.artist.clone()))).flatten();
+    println!("补上歌手后排队的查询：{second:?}，key={}",h.app.ly.key);
+    assert_eq!(second,Some(("微风细雨".into(),"邓丽君".into())),"补上歌手后要按完整署名重新查询");
+    finish(&mut h,release);
+}
+
+
+#[cfg(feature="sdk-js")]
+#[test]
+fn composable_lyrics_style_draws_timed_segments_and_independent_static_surface() {
+    use crate::sdk_spike::local::appearance_assets::Kind;
+    use eframe::egui::Color32;
+    use std::fs;
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|error|error.into_inner());
+    let mut h=H::new();
+    lyrics_on(&mut h);
+    let dir=crate::model::config_dir().join("test-composable-lyrics-style");
+    let manifest=dir.join("plugin.json");
+    let id="test.composable-music-style";
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cover.png"),include_bytes!("../spike/examples/celadon-skin/cover.png")).unwrap();
+    fs::write(dir.join("lyrics.json"),include_str!("../docs/plugins/examples/lyrics-style-composable.json")).unwrap();
+    fs::write(&manifest,serde_json::json!({
+        "id":id,"name":"Composable lyrics","author":"Test","version":"1.0.0","api":1,
+        "runtime":"assets","owner":"appearance","entry":"lyrics.json","cover":"cover.png",
+        "capabilities":["appearance.lyrics"],"dataVersion":1,"permissions":{},"settings":[],
+    }).to_string()).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id,true).unwrap();
+    h.app.plugins.select_appearance(Kind::Lyrics,Some(id)).unwrap();
+    let media=song("QQMusic.exe","Test Title","Test Artist",180.0);
+    showing(&mut h,&media,"[00:05]A你\n[00:09]Next");
+    h.app.ly.lyrics.as_mut().unwrap().lines[0].spans=vec![
+        crate::lyrics::TimedSpan{from:0,to:1,start_ms:5000,end_ms:6000},
+        crate::lyrics::TimedSpan{from:1,to:4,start_ms:8000,end_ms:9000},
+    ];
+    let colors=|h:&H| h.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text()=="A你" => Some(text.galley.rows.iter()
+            .flat_map(|row|row.visuals.mesh.vertices.iter()).map(|v|v.color).collect::<Vec<_>>()),
+        _=>None,
+    }).flatten().collect::<Vec<_>>();
+    h.frame(vec![]);
+    assert!(colors(&h).iter().any(|c|c.b()>0xE0 && c.r()<0x80),"completed measured segment");
+    assert!(colors(&h).contains(&Color32::from_rgb(0xD1,0xD5,0xDB)),"unstarted measured segment");
+    h.app.settings.island_lyric_style=false;
+    h.frame(vec![]);
+    assert!(!colors(&h).iter().any(|c|c.b()>0xE0 && c.r()<0x80));
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    h.hover(H::local(250.0,65.0),0.65);
+    let static_appearance=|h:&H| h.shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text()=="A你" =>
+            text.override_text_color.is_some_and(|c| c==Color32::from_rgb(0x11,0x18,0x27)),
+        _=>false,
+    });
+    assert!(static_appearance(&h),"expanded profile must apply with island styling off");
+    h.app.settings.expanded_lyric_style=false;
+    h.frame(vec![]);
+    assert!(!static_appearance(&h));
 }

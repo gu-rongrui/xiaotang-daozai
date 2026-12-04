@@ -218,6 +218,10 @@ pub(crate) struct Pet {
     pub hovered: bool,
     pub worried: bool,
     pub expressions: crate::pet_expressions::Expressions,
+    #[cfg(feature="sdk-js")]
+    body: Option<std::sync::Arc<crate::sdk_spike::local::pet_body::Body>>,
+    #[cfg(feature="sdk-js")]
+    body_player: crate::sdk_spike::local::pet_body::Player,
     age: f32,
     music_age:f32,
     eyes: [Eye; 2],
@@ -228,11 +232,34 @@ pub(crate) struct Pet {
 impl Default for Pet {
     fn default() -> Self {
         Self { state: PetState::Awake, reaction: None, waking_until: 0.0, last_idle: 0.0,
-            hovered: false, worried: false, expressions:Default::default(), age: 0.0, music_age:0.0, eyes: [Eye::open(4.4); 2], gaze: [0.0; 2], y: 0.0 }
+            hovered: false, worried: false, expressions:Default::default(), age: 0.0, music_age:0.0, eyes: [Eye::open(4.4); 2], gaze: [0.0; 2], y: 0.0,
+            #[cfg(feature="sdk-js")]
+            body: None,
+            #[cfg(feature="sdk-js")]
+            body_player: Default::default(),
+        }
     }
 }
 
 impl Pet {
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn set_body(&mut self, body: Option<std::sync::Arc<crate::sdk_spike::local::pet_body::Body>>) {
+        match (&self.body, &body) {
+            (None, None) => return,
+            (Some(previous), Some(next)) if std::sync::Arc::ptr_eq(previous, next) => return,
+            _ => {}
+        }
+        if body.is_some() { self.age = 0.0; }
+        self.body = body;
+        self.body_player = Default::default();
+    }
+
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn body_frame_delay(&self) -> Option<std::time::Duration> {
+        if !crate::bar_layout::animations_enabled() { return None; }
+        self.body.as_ref()?.frame_delay(self.state, self.age)
+    }
+
     pub fn react(&mut self, state: PetState) { self.reaction = Some((state, self.expressions.react(state))); self.age = 0.0; }
     /// 反馈只在实际可见时计时，避免用户还在面板里操作时就播完。
     pub fn advance(&mut self, dt: f32, visible: bool) {
@@ -314,8 +341,8 @@ impl Pet {
         self.y = approach(self.y, y, 14.0, dt);
     }
 
-    pub fn draw(&mut self, c: &Card, cx: f32, t: f64, palette:Option<crate::skin_paint::Palette>) {
-        if self.expressions.draw(c,cx,palette) {return;}
+    fn draw_face(&mut self, c: &Card, cx: f32, palette:Option<crate::skin_paint::Palette>, ink:Color32) -> bool {
+        if self.expressions.draw(c,cx,palette) {return true;}
         for (i, eye) in self.eyes.iter().enumerate() {
             let x = cx + if i == 0 { -5.6 } else { 5.6 } + self.gaze[0];
             let y = 14.5 + self.y + eye.y + self.gaze[1];
@@ -324,10 +351,27 @@ impl Pet {
                 (x + q * eye.spread, y + q * (eye.height / 2.0 + eye.tilt) + (1.0 - q*q) * eye.curve)
             }).collect();
             let stroke=if self.state==PetState::Music {3.6-0.8*smoothstep(0.5,1.5,eye.spread.abs())}else{3.6};
-            c.path(&points, stroke, theme::WHITE);
+            c.path(&points, stroke, ink);
             // 圆端点保持胶囊眼睛的轮廓。
-            for p in [points[0], points[12]] { c.circle(p.0, p.1, stroke/2.0, theme::WHITE); }
+            for p in [points[0], points[12]] { c.circle(p.0, p.1, stroke/2.0, ink); }
         }
+        false
+    }
+
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn draw_canvas_face(&mut self,c:&Card,cx:f32,palette:Option<crate::skin_paint::Palette>,ink:Color32) {
+        self.draw_face(c,cx,palette,ink);
+    }
+
+    pub fn draw(&mut self, c: &Card, cx: f32, t: f64, palette:Option<crate::skin_paint::Palette>) {
+        #[cfg(feature="sdk-js")]
+        if let Some(body) = &self.body {
+            let age = if crate::bar_layout::animations_enabled() { self.age } else { 0.0 };
+            if self.body_player.draw(body, &c.painter, c.rect(cx-24.0,0.0,48.0,30.0), self.state, age) {
+                return;
+            }
+        }
+        if self.draw_face(c,cx,palette,theme::WHITE) {return;}
         match self.state {
             PetState::Dozing | PetState::Sleeping => {
                 let bob = ((t as f32 * 1.4).sin() + 1.0) * 0.7;

@@ -18,7 +18,7 @@ const MANUAL_INTERVAL: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug)]
 struct Release { version: String, notes: String, page: String, package: Option<Package> }
 #[derive(Clone, Debug)]
-struct Package { url: String, size: u64, hash: String }
+pub(crate) struct Package { pub(crate) url: String, pub(crate) size: u64, pub(crate) hash: String }
 enum Event { Checked(Result<Option<Release>, String>), Progress(f32), Ready(PathBuf), Installed, Failed(String) }
 
 #[derive(Default)]
@@ -350,21 +350,25 @@ unsafe fn update_window_region(rect: egui::Rect, scale: f32) -> windows::Win32::
     )
 }
 
-fn update_agent(proxy: Option<&str>, timeout: Duration) -> Result<ureq::Agent, String> {
+fn update_agent_builder(proxy: Option<&str>, timeout: Duration) -> Result<ureq::AgentBuilder, String> {
     // 整体 timeout 会覆盖读取超时，分别限制连接和无数据等待。
     let mut builder = ureq::AgentBuilder::new().try_proxy_from_env(false)
         .timeout_connect(Duration::from_secs(20)).timeout_read(timeout).timeout_write(timeout);
     if let Some(proxy) = proxy {
         builder = builder.proxy(ureq::Proxy::new(proxy).map_err(|_| "代理地址无效，请检查代理设置后重试")?);
     }
-    Ok(builder.build())
+    Ok(builder)
 }
 
-fn http_agent() -> Result<ureq::Agent, String> {
+pub(crate) fn http_agent_builder() -> Result<ureq::AgentBuilder, String> {
     let proxy = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"]
         .iter().find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()))
         .or_else(crate::quota::system_proxy);
-    update_agent(proxy.as_deref(), Duration::from_secs(15))
+    update_agent_builder(proxy.as_deref(), Duration::from_secs(15))
+}
+
+fn http_agent() -> Result<ureq::Agent, String> {
+    Ok(http_agent_builder()?.build())
 }
 
 fn check_error(error: ureq::Error) -> String {
@@ -431,7 +435,7 @@ fn download(release: &Release, tx: &mpsc::Sender<Event>, cancel: &AtomicBool) ->
     result
 }
 
-fn transfer(input: &mut impl Read, output: &mut impl Write, package: &Package, cancel: &AtomicBool, mut progress: impl FnMut(f32)) -> Result<(), String> {
+pub(crate) fn transfer(input: &mut impl Read, output: &mut impl Write, package: &Package, cancel: &AtomicBool, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = [0u8; 65536]; let mut total = 0u64;
     loop {
@@ -635,7 +639,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
-        let result = update_agent(Some(&proxy), Duration::from_millis(200)).unwrap()
+        let result = update_agent_builder(Some(&proxy), Duration::from_millis(200)).unwrap().build()
             .get("http://127.0.0.1:1/update.zip").call();
         worker.join().unwrap();
         assert_eq!(result.unwrap().into_string().unwrap(), "ok");
@@ -656,7 +660,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1200));
         });
         let start = std::time::Instant::now();
-        let result = update_agent(None, Duration::from_millis(100)).unwrap().get(&url).call();
+        let result = update_agent_builder(None, Duration::from_millis(100)).unwrap().build().get(&url).call();
         if body { assert!(result.unwrap().into_string().is_err()); }
         else { assert!(result.is_err()); }
         let elapsed = start.elapsed();

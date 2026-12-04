@@ -7,8 +7,16 @@ fn identity(account:&Account)->String{
     let value=format!("{}:{}",account.provider.key(),account.credential_key());
     ring::digest::digest(&ring::digest::SHA256,value.as_bytes()).as_ref().iter().map(|b|format!("{b:02x}")).collect()
 }
+#[derive(Default)]
+pub(crate) struct MailView {
+    pub(crate) show_unread: bool,
+    pub(crate) start_date: Option<chrono::NaiveDate>,
+    pub(crate) aliases: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Default)]pub(crate) struct State{
     pub unread_only:bool,pub trash_open:bool,pub trash:Vec<Item>,
+    pub view_account: Option<(String, String)>,
     pub data:HashMap<(String,Folder),Snapshot>,pub identities:HashMap<String,Account>,pub pending:HashSet<String>,
     pub next_refresh:f64,pub message:String,pub errors:Vec<String>,
     pub auto_read:Option<(String,u32)>,pub reader_trash:bool,
@@ -40,6 +48,7 @@ impl App{
         self.mail.manage.ready(account,self.mail_physical_folder(folder))&&self.mail.accounts.iter().any(|a|a.email.eq_ignore_ascii_case(account)&&self.mail.manage.identities.get(&crate::mail::key(a))==Some(a))
     }
     pub(crate) fn mail_open_reader(&mut self,item:&Item){
+        if !self.module_on(crate::app::MAIL_PAGE){return;}
         let folder=self.mail.manage.folder();
         self.mail.manage.reader_trash=folder==Folder::Trash;
         let email=item.account.to_ascii_lowercase();
@@ -55,22 +64,37 @@ impl App{
             && self.mail.manage.data.get(&(email,self.mail_physical_folder(folder)))
                 .is_some_and(|s|s.validity==*validity && s.entries.iter().any(|(uid,_)|*uid==item.uid))
     }
+    pub(crate) fn close_mail_module(&mut self){
+        self.mail.bell_at=None;
+        self.mail.reading=None;
+        self.mail.reader_focus=false;
+        self.mail.open_uid=None;
+        self.mail.testing=None;
+        self.mail.note.clear();
+        self.mail.form=Default::default();
+        self.mail.manage.reader_identity=None;
+        self.mail.manage.auto_read=None;
+        self.mail.manage.pending.clear();
+        self.mail.manage.next_refresh=0.0;
+        self.mail.manage.message.clear();
+        self.pending.retain(|cmd|!matches!(cmd,Cmd::MailTest(..)|Cmd::MailSync|Cmd::MailManage(..)));
+    }
     pub(crate) fn mail_manage_mode_changed(&mut self){
         self.mail.manage.trash.clear();self.mail.manage.trash_open=false;self.mail.manage.auto_read=None;
         self.mail.open_uid=None;self.mail.reading=None;self.mail.manage.reader_identity=None;self.mail.manage.message.clear();self.mail.manage.next_refresh=0.0;
     }
     fn save_local_mail(&self)->Result<(),String>{
         let path=crate::model::config_dir().join("mail-local-state.json");
-        let raw=serde_json::to_vec(&self.mail.manage.local).map_err(|_|"无法保存本机邮件状态")?;
-        std::fs::create_dir_all(path.parent().unwrap()).and_then(|_|crate::model::atomic_write(&path,&raw)).map_err(|_|"本机邮件状态保存失败，请检查数据目录权限".into())
+        let raw=serde_json::to_vec(&self.mail.manage.local).map_err(|_|crate::tr!("无法保存本机邮件状态", "Could not save local mail state"))?;
+        std::fs::create_dir_all(path.parent().unwrap()).and_then(|_|crate::model::atomic_write(&path,&raw)).map_err(|_|crate::tr!("本机邮件状态保存失败，请检查数据目录权限", "Could not save local mail state. Check the data folder permissions.").into())
     }
     fn mail_local_action(&mut self,account:Option<&str>,folder:Folder,action:Action){
         let candidates:Vec<Item>=if action==Action::ReadAll{self.mail.recent.iter().filter(|m|account.is_none_or(|a|m.account.eq_ignore_ascii_case(a))).cloned().collect()}
             else{let uid=match action{Action::Read{uid,..}|Action::Move{uid}=>uid,_=>return};let rows=if folder==Folder::Inbox{&self.mail.recent}else{&self.mail.manage.trash};rows.iter().filter(|m|m.uid==uid&&account.is_some_and(|a|m.account.eq_ignore_ascii_case(a))).cloned().collect()};
-        if candidates.is_empty(){self.mail.manage.message="没有可整理的邮件，请刷新列表".into();return;}
+        if candidates.is_empty(){self.mail.manage.message=crate::tr!("没有可整理的邮件，请刷新列表", "No messages available. Refresh the list.").into();return;}
         let before=self.mail.manage.local.clone();
         for item in &candidates{
-            let Some(k)=self.mail_local_key(item)else{self.mail.manage.local=before;self.mail.manage.message="请等待邮件状态同步完成".into();return;};
+            let Some(k)=self.mail_local_key(item)else{self.mail.manage.local=before;self.mail.manage.message=crate::tr!("请等待邮件状态同步完成", "Wait for mail to finish syncing").into();return;};
             let seen=self.mail_seen(item,folder);
             let flags=self.mail.manage.local.entry(k).or_default();
             match action{Action::Read{seen,..}=>flags.seen=Some(seen),Action::ReadAll=>flags.seen=Some(true),Action::Move{..}=>{flags.removed=folder==Folder::Inbox;if flags.seen.is_none(){flags.seen=seen;}},Action::Load=>{}}
@@ -83,21 +107,21 @@ impl App{
                 else{self.mail.manage.trash.retain(|m|!same(m));self.mail.recent.retain(|m|!same(m));self.mail.recent.insert(0,item);}
             }
             self.mail.open_uid=None;self.mail.reading=None;
-            self.mail.manage.message=if folder==Folder::Inbox{"已移到本机回收站"}else{"已恢复本机记录"}.into();
-        }else{self.mail.manage.message="已更新本机状态".into();}
+            self.mail.manage.message=if folder==Folder::Inbox{crate::tr!("已移到本机回收站", "Moved to local trash")}else{crate::tr!("已恢复本机记录", "Restored locally")}.into();
+        }else{self.mail.manage.message=crate::tr!("已更新本机状态", "Local state updated").into();}
     }
     pub(crate) fn mail_rows(&self)->&[Item]{if self.mail.manage.trash_open{&self.mail.manage.trash}else{&self.mail.recent}}
     pub(crate) fn mail_manage_request(&mut self,account:Option<&str>,folder:Folder,action:Action){
-        if !self.mail.manage.pending.is_empty(){return;}
+        if !self.module_on(crate::app::MAIL_PAGE)||!self.mail.manage.pending.is_empty(){return;}
         if action!=Action::Load&&!self.settings.mail_sync_operations{self.mail_local_action(account,folder,action);return;}
         let folder=self.mail_physical_folder(folder);
         let mut accounts:Vec<Account>=self.mail.accounts.iter().filter(|a|a.enabled&&account.is_none_or(|email|a.email.eq_ignore_ascii_case(email))).cloned().collect();
         if action==Action::ReadAll{accounts.retain(|a|self.mail.manage.data.contains_key(&(crate::mail::key(a),folder))&&self.mail.manage.identities.get(&crate::mail::key(a))==Some(a));}
         if accounts.is_empty(){return;}
         if action!=Action::Load && accounts.iter().any(|a|!self.mail.manage.data.contains_key(&(crate::mail::key(a),folder))||self.mail.manage.identities.get(&crate::mail::key(a))!=Some(a)){
-            self.mail.manage.message="请等待邮件状态同步完成".into();return;
+            self.mail.manage.message=crate::tr!("请等待邮件状态同步完成", "Wait for mail to finish syncing").into();return;
         }
-        self.mail.manage.errors.clear();self.mail.manage.message=if action==Action::Load{"读取邮件状态…"}else{"同步中…"}.into();
+        self.mail.manage.errors.clear();self.mail.manage.message=if action==Action::Load{crate::tr!("读取邮件状态…", "Reading mail state…")}else{crate::tr!("同步中…", "Syncing…")}.into();
         for account in accounts{
             let email=crate::mail::key(&account);
             let validity=self.mail.manage.data.get(&(email.clone(),folder)).filter(|_|self.mail.manage.identities.get(&email)==Some(&account)).map(|s|s.validity);
@@ -176,12 +200,12 @@ impl App{
             m.account.eq_ignore_ascii_case(&email) && (self.mail.manage.reader_identity.as_ref().is_none_or(|(a,v)|a!=&request.account||*v!=snapshot.validity)
                 || !snapshot.entries.iter().any(|(uid,_)|*uid==m.uid))) {self.mail.reading=None;self.mail.manage.reader_identity=None;}
         if matches!(request.action,Action::Move{..}){
-            self.mail.manage.message=if request.folder==Folder::Inbox{"已移至回收站"}else{"已恢复到收件箱"}.into();
+            self.mail.manage.message=if request.folder==Folder::Inbox{crate::tr!("已移至回收站", "Moved to trash")}else{crate::tr!("已恢复到收件箱", "Restored to inbox")}.into();
             if self.mail.manage.folder()!=request.folder{self.mail.manage.next_refresh=0.0;}
             if let Action::Move{uid}=request.action{
                 if self.mail.reading.as_ref().is_some_and(|m|m.uid==uid&&m.account.eq_ignore_ascii_case(&email))&&self.mail.manage.reader_trash==(request.folder==Folder::Trash){self.mail.reading=None;}
             }
-        }else if request.action==Action::ReadAll{self.mail.manage.message="已将邮箱未读邮件标为已读".into();}
+        }else if request.action==Action::ReadAll{self.mail.manage.message=crate::tr!("已将邮箱未读邮件标为已读", "Unread messages marked as read").into();}
         else{self.mail.manage.message=String::new();}
         self.mail.privacy.retain(self.mail.recent.iter().chain(&self.mail.manage.trash).chain(&self.mail.reading));
         self.mail.manage.identities.insert(email.clone(),request.account);
@@ -199,7 +223,7 @@ impl App{
 }
 #[cfg(test)]mod tests{
     use super::*;
-    fn account()->Account{Account{email:"test@example.com".into(),provider:crate::mail::Provider::Qq,custom:None,enabled:true}}
+    fn account()->Account{Account{email:"test@example.com".into(),provider:crate::mail::Provider::Qq,custom:None,enabled:true,use_windows_proxy:false}}
     #[test]fn failed_server_operation_keeps_the_message_and_reports_error(){
         let ctx=eframe::egui::Context::default();let mut app=App::new(&ctx,Default::default());let a=account();app.mail.accounts=vec![a.clone()];
         app.mail_manage_request(None,Folder::Inbox,Action::Load);

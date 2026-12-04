@@ -98,6 +98,7 @@ impl App {
     }
     pub(crate) fn page_feishu_todo(&mut self,c:&Card,env:&Env){
         let tasks=self.feishu.store.view_tasks();let total=tasks.len();let done=tasks.iter().filter(|t|text(t,"completed_at").parse::<i64>().unwrap_or(0)>0).count();
+        self.todo_scroll_max=total.saturating_sub(3);
         c.text(42.0,61.0,&format!("{done}/{total}"),theme::size::HERO,W::Bold,theme::WHITE,H::Left);
         c.text(42.0,78.0,"飞书 · 我负责的",theme::size::SMALL,W::Regular,theme::GRAY,H::Left);
         let hint=if self.feishu.error.is_empty(){&self.feishu.status}else{&self.feishu.error};
@@ -118,7 +119,7 @@ impl App {
         if tasks.is_empty()&&!editing{c.centered_text(286.0,75.0,"飞书中暂无待办",10.0,W::Regular,theme::GRAY,H::Center);return;}
         let mut tasks=tasks;tasks.sort_by_key(|t|text(t,"completed_at").parse::<i64>().unwrap_or(0)>0);
         if let Some(d)=draft{tasks.retain(|t|text(t,"guid")!=d.guid);}
-        if c.hit(196.0,31.0,181.0,93.0,"feishu-task-scroll").hovered(){let scroll=c.ui.input(|i|i.smooth_scroll_delta.y);if scroll.abs()>1.0{if scroll<0.0{self.todo_first=(self.todo_first+1).min(total.saturating_sub(3));}else{self.todo_first=self.todo_first.saturating_sub(1);}}}
+        if editing && c.hit(196.0,31.0,181.0,93.0,"feishu-task-scroll").hovered(){let scroll=c.ui.input(|i|i.smooth_scroll_delta.y);if scroll.abs()>1.0{if scroll<0.0{self.todo_first=(self.todo_first+1).min(self.todo_scroll_max);}else{self.todo_first=self.todo_first.saturating_sub(1);}}}
         self.todo_first=self.todo_first.min(total.saturating_sub(3));
         for (i,t) in tasks.iter().skip(self.todo_first).take(if editing{2}else{3}).enumerate(){
             let y=46.0+(i+usize::from(editing)) as f32*23.0;let guid=text(t,"guid");let checked=text(t,"completed_at").parse::<i64>().unwrap_or(0)>0;
@@ -132,8 +133,12 @@ impl App {
             let title_width = due.as_ref().map_or(row_right - title_x, |label| {
                 row_right - title_x - c.text_w(label, due_size, W::Regular) - 8.0
             });
-            let title = c.fit(text(t, "summary"), 10.0, W::Regular, title_width);
-            c.centered_text(title_x, y, &title, 10.0, W::Regular, if checked { theme::GRAY } else { theme::WHITE }, H::Left);
+            let title = c.wrap(text(t, "summary"), 10.0, W::Regular, title_width, 2);
+            let title_y = y - if title.len() > 1 { 5.0 } else { 0.0 };
+            for (line, text) in title.iter().enumerate() {
+                c.centered_text(title_x, title_y + line as f32 * 10.0, text, 10.0, W::Regular,
+                    if checked { theme::GRAY } else { theme::WHITE }, H::Left);
+            }
             if let Some(label) = &due {
                 c.centered_text(row_right, y, label, due_size, W::Regular, theme::GRAY, H::Right);
             }

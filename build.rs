@@ -36,8 +36,17 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=RC");
     println!("cargo:rerun-if-env-changed=DAOZAI_RESOURCE_FILE");
+    println!("cargo:rerun-if-env-changed=DAOZAI_BUNDLED_HALO");
+    println!("cargo:rustc-check-cfg=cfg(daozai_bundled_halo)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
+    }
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if let Some(path) = env::var_os("DAOZAI_BUNDLED_HALO") {
+        let path = PathBuf::from(path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        fs::copy(path, out_dir.join("daozai-halo.exe")).expect("无法内置电量组件");
+        println!("cargo:rustc-cfg=daozai_bundled_halo");
     }
     // A precompiled resource also supports build environments that restrict nested SDK tools.
     if let Some(resource)=env::var_os("DAOZAI_RESOURCE_FILE").map(PathBuf::from){
@@ -46,7 +55,7 @@ fn main() {
         println!("cargo:rustc-link-arg={}",resource.display());
         return;
     }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("daozai.res");
+    let out = out_dir.join("daozai.res");
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe 未找到，跳过图标资源");
         return;

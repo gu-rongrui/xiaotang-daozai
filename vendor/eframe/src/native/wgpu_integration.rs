@@ -82,6 +82,7 @@ pub struct Viewport {
     info: ViewportInfo,
     actions_requested: HashSet<ActionRequested>,
     capture_deadline: Option<Instant>,
+    root_surface_size: Option<[u32; 2]>,
 
     /// `None` for sync viewports.
     viewport_ui_cb: Option<Arc<DeferredViewportUiCallback>>,
@@ -174,15 +175,41 @@ impl<'app> WgpuWinitApp<'app> {
         Ok(())
     }
 
-    fn init_run_state(
+    fn create_root_window(
         &mut self,
-        egui_ctx: egui::Context,
+        egui_ctx: &egui::Context,
         event_loop: &ActiveEventLoop,
-        storage: Option<Box<dyn Storage>>,
+        builder: &ViewportBuilder,
+        settings: Option<egui_winit::WindowSettings>,
+    ) -> Result<(Arc<Window>, egui_wgpu::winit::Painter)> {
+        #[cfg(all(windows, feature = "direct-composition"))]
+        if self.native_options.wgpu_options.direct_composition {
+            let attempt = (|| {
+                let window =
+                    egui_winit::create_window_without_redirection(egui_ctx, event_loop, builder)?;
+                epi_integration::apply_window_settings(&window, settings);
+                self.attach_root_window(egui_ctx, window)
+            })();
+            match attempt {
+                Ok(window_and_painter) => return Ok(window_and_painter),
+                Err(error) => {
+                    // 重建带重定向位图的窗口。普通 HWND 交换链依赖这块位图。
+                    egui_wgpu::winit::record_direct_composition_error(error.to_string());
+                    self.native_options.wgpu_options.direct_composition = false;
+                }
+            }
+        }
+
+        let window = egui_winit::create_window(egui_ctx, event_loop, builder)?;
+        epi_integration::apply_window_settings(&window, settings);
+        self.attach_root_window(egui_ctx, window)
+    }
+
+    fn attach_root_window(
+        &self,
+        egui_ctx: &egui::Context,
         window: Window,
-        builder: ViewportBuilder,
-    ) -> crate::Result<&mut WgpuWinitRunning<'app>> {
-        profiling::function_scope!();
+    ) -> Result<(Arc<Window>, egui_wgpu::winit::Painter)> {
         #[allow(unsafe_code, unused_mut, unused_unsafe)]
         let mut painter = pollster::block_on(egui_wgpu::winit::Painter::new(
             egui_ctx.clone(),
@@ -202,6 +229,29 @@ impl<'app> WgpuWinitApp<'app> {
             profiling::scope!("set_window");
             pollster::block_on(painter.set_window(ViewportId::ROOT, Some(window.clone())))?;
         }
+
+        Ok((window, painter))
+    }
+
+    fn init_run_state(
+        &mut self,
+        egui_ctx: egui::Context,
+        event_loop: &ActiveEventLoop,
+        storage: Option<Box<dyn Storage>>,
+    ) -> crate::Result<&mut WgpuWinitRunning<'app>> {
+        profiling::function_scope!();
+
+        let window_settings = epi_integration::load_window_settings(storage.as_deref());
+        let builder = epi_integration::viewport_builder(
+            egui_ctx.zoom_factor(),
+            event_loop,
+            &mut self.native_options,
+            window_settings,
+        )
+        .with_visible(false); // 先渲染首帧，避免启动时白闪。
+
+        let (window, painter) =
+            self.create_root_window(&egui_ctx, event_loop, &builder, window_settings)?;
 
         let wgpu_render_state = painter.render_state();
 
@@ -290,6 +340,7 @@ impl<'app> WgpuWinitApp<'app> {
                 info,
                 actions_requested: Default::default(),
                 capture_deadline: None,
+                root_surface_size: None,
                 viewport_ui_cb: None,
                 window: Some(window),
                 egui_winit: Some(egui_winit),
@@ -405,13 +456,7 @@ impl WinitApp for WgpuWinitApp<'_> {
                 )
             };
             let egui_ctx = winit_integration::create_egui_context(storage.as_deref());
-            let (window, builder) = create_window(
-                &egui_ctx,
-                event_loop,
-                storage.as_deref(),
-                &mut self.native_options,
-            )?;
-            self.init_run_state(egui_ctx, event_loop, storage, window, builder)?
+            self.init_run_state(egui_ctx, event_loop, storage)?
         };
 
         let viewport = &running.shared.borrow().viewports[&ViewportId::ROOT];
@@ -464,7 +509,17 @@ impl WinitApp for WgpuWinitApp<'_> {
         self.initialized_all_windows(event_loop);
 
         if let Some(running) = &mut self.running {
-            Ok(running.on_window_event(window_id, &event))
+            let result = running.on_window_event(window_id, &event);
+            #[cfg(all(windows, feature = "direct-composition"))]
+            if let Some(error) = running
+                .shared
+                .borrow_mut()
+                .painter
+                .take_direct_composition_error()
+            {
+                return Err(error.into());
+            }
+            Ok(result)
         } else {
             Ok(EventResult::Wait)
         }
@@ -669,18 +724,40 @@ impl WgpuWinitRunning<'_> {
         let Viewport {
             window: Some(window),
             egui_winit: Some(egui_winit),
+            root_surface_size,
             ..
         } = viewport
         else {
             return Ok(EventResult::Wait);
         };
 
+        let root_offset = integration.root_window_offset(viewport_id);
+        let mut clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
         if viewport_id == ViewportId::ROOT {
+            if let Some(offset) = root_offset {
+                super::epi_integration::translate_root_output(
+                    &mut platform_output,
+                    &mut clipped_primitives,
+                    offset,
+                    pixels_per_point,
+                );
+            }
             crate::scale_root_output(&mut platform_output, crate::root_viewport_scale());
         }
         egui_winit.handle_platform_output(window, platform_output);
 
-        let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+        if root_offset.is_some() {
+            let size: [u32; 2] = window.inner_size().into();
+            if *root_surface_size != Some(size) {
+                if let [Some(width), Some(height)] = size.map(NonZeroU32::new) {
+                    // 本帧已调整客户区，运行绘制前同步交换链的物理尺寸。
+                    painter.on_window_resized(viewport_id, width, height);
+                    *root_surface_size = Some(size);
+                }
+            }
+        } else {
+            *root_surface_size = None;
+        }
 
         let mut screenshot_commands = vec![];
         viewport.actions_requested.retain(|cmd| {
@@ -691,27 +768,40 @@ impl WgpuWinitRunning<'_> {
                 true
             }
         });
+        let mut readback_region = None;
+        let mut has_pending_screenshot = false;
         if let Some(output) = viewport_output.get_mut(&viewport_id) {
             // 常规窗口命令在绘制后处理；翻页截图要在本帧提交，并且只提交一次。
             output.commands.retain(|cmd| {
                 if let egui::ViewportCommand::Screenshot(data) = cmd {
-                    if let Some(capture) = data.data.as_ref().and_then(|tag| tag.downcast_ref::<crate::InteractiveCapture>()) {
+                    if let Some(capture) = data
+                        .data
+                        .as_ref()
+                        .and_then(|tag| tag.downcast_ref::<crate::InteractiveCapture>())
+                    {
                         screenshot_commands.push(data.clone());
-                        viewport.capture_deadline = Some(capture.0);
+                        viewport.capture_deadline = Some(capture.deadline);
+                        readback_region = capture.region;
                         return false;
                     }
+                    has_pending_screenshot = true;
                 }
                 true
             });
         }
-        let vsync_secs = painter.paint_and_update_textures(
+        let vsync_secs = painter.paint_and_update_textures_with_readback_region(
             viewport_id,
             pixels_per_point,
             app.clear_color(&egui_ctx.style().visuals),
             &clipped_primitives,
             &textures_delta,
             screenshot_commands,
+            readback_region.filter(|_| !has_pending_screenshot),
         );
+        #[cfg(all(windows, feature = "direct-composition"))]
+        if let Some(error) = painter.take_direct_composition_error() {
+            return Err(error.into());
+        }
 
         for action in viewport.actions_requested.drain() {
             match action {
@@ -818,7 +908,9 @@ impl WgpuWinitRunning<'_> {
                 // Resize with 0 width and height is used by winit to signal a minimize event on Windows.
                 // See: https://github.com/rust-windowing/winit/issues/208
                 // This solves an issue where the app would panic when minimizing on Windows.
-                if let Some(viewport_id) = viewport_id {
+                if let Some(viewport_id) = viewport_id.filter(|&id| {
+                    integration.root_window_offset(id).is_none()
+                }) {
                     if let (Some(width), Some(height)) = (
                         NonZeroU32::new(physical_size.width),
                         NonZeroU32::new(physical_size.height),
@@ -860,6 +952,7 @@ impl WgpuWinitRunning<'_> {
             .and_then(|viewport_id| {
                 shared.viewports.get_mut(&viewport_id).and_then(|viewport| {
                     Some(integration.on_window_event(
+                        viewport_id,
                         viewport.window.as_deref()?,
                         viewport.egui_winit.as_mut()?,
                         event,
@@ -928,28 +1021,6 @@ impl Viewport {
             }
         }
     }
-}
-
-fn create_window(
-    egui_ctx: &egui::Context,
-    event_loop: &ActiveEventLoop,
-    storage: Option<&dyn Storage>,
-    native_options: &mut NativeOptions,
-) -> Result<(Window, ViewportBuilder), winit::error::OsError> {
-    profiling::function_scope!();
-
-    let window_settings = epi_integration::load_window_settings(storage);
-    let viewport_builder = epi_integration::viewport_builder(
-        egui_ctx.zoom_factor(),
-        event_loop,
-        native_options,
-        window_settings,
-    )
-    .with_visible(false); // Start hidden until we render the first frame to fix white flash on startup (https://github.com/emilk/egui/pull/3631)
-
-    let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
-    epi_integration::apply_window_settings(&window, window_settings);
-    Ok((window, viewport_builder))
 }
 
 fn render_immediate_viewport(
@@ -1166,6 +1237,7 @@ fn initialize_or_update_viewport<'a>(
                 info: Default::default(),
                 actions_requested: HashSet::new(),
                 capture_deadline: None,
+                root_surface_size: None,
                 viewport_ui_cb,
                 window: None,
                 egui_winit: None,

@@ -117,7 +117,7 @@ fn personal_ui_gallery(){
                 egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ctx,|ui|{
                     if scene=="settings"{h.app.feishu_settings(ui);}else{
                         let c=Card::new(ui,Pos2::ZERO,rect);
-                        match scene{"todo"|"todo-input"=>h.app.page_feishu_todo(&c,&env),"calendar"=>h.app.page_calendar(&c,&env),_=>h.app.draw_calendar_editor(&c)}
+                        match scene{"todo"|"todo-input"=>h.app.page_feishu_todo(&c,&env),"calendar"=>h.app.page_calendar(&c,&c,&env),_=>h.app.draw_calendar_editor(&c)}
                     }
                     if scene=="todo-input"{h.app.feishu_task_inputs(ui,Pos2::ZERO,&mut vec![]);}
                 });
