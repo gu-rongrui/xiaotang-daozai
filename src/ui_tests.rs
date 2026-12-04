@@ -4165,6 +4165,25 @@ fn quota_page_navigation_fits_the_standard_panel(){
 }
 
 #[test]
+fn personal_panel_heights_distinguish_mail_details_from_the_mail_list() {
+    use crate::app::{CALENDAR_PAGE, MAIL_PAGE, MUSIC_PAGE, QUOTA_PAGE, WEATHER_PAGE};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.show_page_shortcuts=false;
+    for page in [MUSIC_PAGE, MAIL_PAGE, QUOTA_PAGE] {
+        h.app.show_page(page);
+        assert_eq!(h.app.expanded_height(),PH);
+    }
+    for page in [CALENDAR_PAGE, WEATHER_PAGE] {
+        h.app.show_page(page);
+        assert_eq!(h.app.expanded_height(),233.0);
+    }
+    h.app.show_page(MAIL_PAGE);
+    h.app.mail.open_uid=Some(("fixture".into(),1));
+    assert_eq!(h.app.expanded_height(),233.0);
+}
+
+#[test]
 fn quota_update_status_marks_previous_dates_and_never_shows_epoch_time(){
     use crate::quota::{Event,Snapshot,Window};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(1);
@@ -4221,7 +4240,7 @@ fn claude_local_quota_shows_the_record_time_and_does_not_invent_resets(){
         let output=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx,|ui|{h.app.frame(ui,Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H)),&env);});});raster.update_textures(&output.textures_delta);shapes=output.shapes;raster.free_textures(&output.textures_delta);
     }
     let texts:Vec<_>=shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Text(t)=>Some(t),_=>None}).collect();
-    let label=texts.iter().find(|t|t.galley.text()=="Claude · 本地记录").expect("应明确标注本地来源");
+    let label=texts.iter().find(|t|t.galley.text()=="Claude").expect("缺少套餐时只在按钮显示服务名");
     let time=chrono::DateTime::from_timestamp(at,0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string();
     let timestamp=texts.iter().find(|t|t.galley.text()==format!("本地记录 · {time}")).expect("应显示官方缓存的实际记录时间");assert!(!label.visual_bounding_rect().intersects(timestamp.visual_bounding_rect()));assert_eq!(texts.iter().filter(|t|t.galley.text()=="重置时间未知").count(),2);
     if let Some(path)=std::env::var_os("DAOZAI_CLAUDE_LOCAL_PREVIEW"){
@@ -4240,7 +4259,8 @@ fn quota_accounts_switch_independently_and_hide_with_the_page() {
     assert_eq!(h.app.quota.rows["personal"].as_ref().unwrap().windows[0].remaining,80.0);
     assert!(h.app.quota.rows["work"].is_err());assert_eq!(h.app.quota_bar_indices().len(),2);
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.show_page(6);h.hover(H::local(300.0,60.0),0.7);
-    h.click(H::local(202.0,39.0));assert_eq!(h.app.quota.config.selected,"work");
+    let work=h.ctx.read_response(egui::Id::new(("card",true,"quota-account-work"))).expect("应有独立的工作账号按钮").rect.center();
+    h.click(work);assert_eq!(h.app.quota.config.selected,"work");
     assert_eq!(crate::quota::Config::load().selected,"work");
     h.app.set_page_visible(6,false);assert!(h.app.quota_bar_indices().is_empty());assert_ne!(h.app.page,6);
     h.app.quota.config.accounts.retain(|a|a.id!="work");h.app.quota_event(crate::quota::Event{id:"work".into(),result:Ok(Default::default())});
@@ -11647,7 +11667,7 @@ fn quota_acceptance_period_colors_match_the_drawn_rings() {
         });
         let expected=if seconds[0].is_none(){[inner,outer,crate::theme::GRAY]}else{[outer,inner,crate::theme::GRAY]};
         for (i,color) in expected.into_iter().enumerate(){
-            let center=egui::pos2(159.0,79.0+i as f32*23.0);
+            let center=egui::pos2(159.0,53.0+i as f32*23.0);
             let dot=output.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Circle(c)if(c.radius-2.5).abs()<0.01&&c.center.distance(center)<0.01=>Some(c.fill),_=>None}).expect("应显示周期色点");
             assert_eq!(dot,color,"周期色点应对应实际圆环，未画入圆环的工具额度使用灰色");
         }

@@ -84,6 +84,7 @@ impl State {
     }
     pub fn receive(&mut self,mut event:quota::Event){
         self.busy.remove(&event.id);
+        let manual = self.manual_pending.remove(&event.id);
         if !self.config.accounts.iter().any(|a|a.id==event.id && a.enabled){return;}
         if let Some(account)=self.config.accounts.iter().find(|a|a.id==event.id&&a.provider==Provider::Kiro).cloned(){
             if let Ok(snapshot)=&event.result{
@@ -100,7 +101,6 @@ impl State {
                 if let Err(error)=verified{event.result=Err(error);}
             }
         }
-        let manual = self.manual_pending.remove(&event.id);
         if event.result.is_ok() { self.manual_failures.remove(&event.id); }
         if let Err(error)=&event.result{
             if manual { self.manual_failures.insert(event.id.clone(), error.clone()); }
@@ -686,7 +686,7 @@ impl App {
         } else if let Some(error)=self.quota.manual_failures.get(&a.id) {
             let status=crate::tr!("刷新失败", "Refresh failed");
             header.centered_text(366.0,refresh_y,status,10.0,W::Regular,Color32::from_rgb(255,166,77),H::Right);
-            let tooltip=if let Some(snapshot)=snapshot {
+            let tooltip=if let Some(snapshot)=snapshot.filter(|snapshot|snapshot.at>0) {
                 let at=chrono::DateTime::from_timestamp(snapshot.at,0).map(|at|at.with_timezone(&chrono::Local).format("%m/%d %H:%M").to_string());
                 if let Some(at)=at { format!("{error}\n{}",crate::tr!("上次记录 · {at}", "Last record · {at}";)) }else{error.clone()}
             }else{error.clone()};
